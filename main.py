@@ -2,36 +2,47 @@ import os
 import json
 import asyncio
 import random
-from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel
+from typing import Dict, Any
+from fastapi import FastAPI, HTTPException, Request
 from playwright.async_api import async_playwright
 
 app = FastAPI(title="Facebook Group Poster API")
-
-# 1. تعريف نموذج استقبال البيانات من الـ JSON Body بشكل صحيح
-class PostRequest(BaseModel):
-    group_id: str
-    message: str
-    fb_cookies: str
 
 # دالة لمحاكاة الكتابة البشرية بطريقة عشوائية
 async def human_type(page, text):
     await page.keyboard.type(text, delay=random.randint(50, 150))
 
+@app.post("/post_to_group")
 @app.post("/post_to_group/")
-async def post_to_group(data: PostRequest):
-    group_id = data.group_id
-    message = data.message
-    fb_cookies = data.fb_cookies
-
-    # التحقق من صحة الكوكيز وتحويلها إلى JSON Array
+async def post_to_group(request: Request):
+    # قراءة البيانات المبعوثة في الـ Body كـ JSON بشكل مباشر
     try:
-        cookies_list = json.loads(fb_cookies)
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"صيغة الكوكيز غير صحيحة، يجب أن تكون JSON Array: {str(e)}")
+        data = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="الطلب يجب أن يكون JSON صالح (Invalid JSON body)")
+
+    group_id = data.get("group_id")
+    message = data.get("message")
+    fb_cookies = data.get("fb_cookies")
+
+    # التحقق من وجود الحقول المطلوبة
+    if not group_id or not message or not fb_cookies:
+        raise HTTPException(
+            status_code=400, 
+            detail="تأكد من إرسال الحقول الثلاثة: group_id, message, fb_cookies داخل الـ JSON Body"
+        )
+
+    # تحويل الكوكيز إلى قائمة (List) سواء كانت نصاً أو كائناً
+    if isinstance(fb_cookies, str):
+        try:
+            cookies_list = json.loads(fb_cookies)
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=f"صيغة الكوكيز غير صحيحة: {str(e)}")
+    else:
+        cookies_list = fb_cookies
 
     async with async_playwright() as p:
-        # إطلاق المتصفح الخفي مع إعدادات التخفي ومنع استهلاك الموارد العالي
+        # إطلاق المتصفح الخفي
         browser = await p.chromium.launch(
             headless=True,
             args=[
@@ -44,13 +55,12 @@ async def post_to_group(data: PostRequest):
             ]
         )
         
-        # إنشاء سياق متصفح مع إعدادات جهاز حقيقي
         context = await browser.new_context(
             viewport={"width": 1280, "height": 800},
             user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
         )
         
-        # حقن الكوكيز الخاصة بالحساب
+        # حقن الكوكيز
         await context.add_cookies(cookies_list)
         
         page = await context.new_page()
@@ -81,7 +91,6 @@ async def post_to_group(data: PostRequest):
                     continue
             
             if not clicked:
-                # محاولة اختصار لوحة المفاتيح في حال عدم العثور على المربع المباشر
                 await page.keyboard.press("c")
                 await asyncio.sleep(2)
             
@@ -109,16 +118,14 @@ async def post_to_group(data: PostRequest):
                     continue
             
             if not posted:
-                # الضغط عن طريق Ctrl + Enter
                 await page.keyboard.down("Control")
                 await page.keyboard.press("Enter")
                 await page.keyboard.up("Control")
             
-            # الانتظار للتأكد من نشر المنشور
             await asyncio.sleep(random.uniform(5, 7))
             
             await browser.close()
-            return {"status": "success", "message": "تم نشر المنشور بنجاح في الجروب", "group_id": group_id}
+            return {"status": "success", "message": "تم نشر المنشور بنجاح", "group_id": group_id}
             
         except Exception as e:
             await browser.close()
